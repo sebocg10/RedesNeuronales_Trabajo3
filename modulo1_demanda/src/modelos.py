@@ -217,7 +217,6 @@ class MLP(nn.Module):
         o = self.salida(self.cuerpo(torch.cat([b["x"], lag, self.emb(b["ruta"])], dim=1)))
         return o[:, :self.H], o[:, self.H:]
 
-
 class RNN(nn.Module):
     """Codificador recurrente (GRU/LSTM) sobre la ventana + decodificador directo (no recursivo) para cada h = 1..H.
 
@@ -225,84 +224,273 @@ class RNN(nn.Module):
     bandera, embedding de ruta] y entrega 2 salidas (a, b).
     """
 
-    def __init__(self, dim_seq, dim_fut, n_rutas, H, c):
+    def __init__(
+        self,
+        dim_seq,
+        dim_fut,
+        n_rutas,
+        H,
+        c,
+    ):
         super().__init__()
         self.H = H
-        celda = {"gru": nn.GRU, "lstm": nn.LSTM}[c["celda"]]
+        celda = {
+            "gru": nn.GRU,
+            "lstm": nn.LSTM,
+        }[c["celda"]]
         nc = int(c["n_capas"])
-        self.enc = celda(dim_seq, int(c["unidades"]), num_layers=nc, batch_first=True,
-                         dropout=float(c["dropout"]) if nc > 1 else 0.0)
-        self.emb = nn.Embedding(n_rutas, int(c["dim_embedding_ruta"]))
-        self.dec, d = _capas_densas(int(c["unidades"]) + 1 + dim_fut + int(c["dim_embedding_ruta"]),
-                                    int(c["decodificador_capas"]), int(c["decodificador_unidades"]), float(c["dropout"]), "none")
-        self.salida = nn.Linear(d, 2)
+        self.enc = celda(
+            dim_seq,
+            int(c["unidades"]),
+            num_layers=nc,
+            batch_first=True,
+            dropout=(
+                float(c["dropout"])
+                if nc > 1
+                else 0.0
+            ),
+        )
+        self.emb = nn.Embedding(
+            n_rutas,
+            int(c["dim_embedding_ruta"]),
+        )
+        self.dec, d = _capas_densas(
+            (
+                int(c["unidades"])
+                + 1
+                + dim_fut
+                + int(c["dim_embedding_ruta"])
+            ),
+            int(c["decodificador_capas"]),
+            int(c["decodificador_unidades"]),
+            float(c["dropout"]),
+            "none",
+        )
+        self.salida = nn.Linear(
+            d,
+            2,
+        )
 
     def forward(self, b):
-        out, _ = self.enc(b["seq"])
-        est = out[:, -1]                                                       # estado de la última capa en el día t
+        out, _ = self.enc(
+            b["seq"]
+        )
+        est = out[
+            :, -1
+        ]                                                       # estado de la última capa en el día t
         B = est.shape[0]
-        pos = (torch.arange(1, self.H + 1, dtype=torch.float32) / self.H).view(1, -1, 1).expand(B, -1, -1)
-        e = self.emb(b["ruta"])
-        fut = torch.cat([b["fut_cal"], b["lag"]], dim=2)
-        z = torch.cat([est[:, None, :].expand(-1, self.H, -1), pos, fut, e[:, None, :].expand(-1, self.H, -1)], dim=2)
-        o = self.salida(self.dec(z))                                           # (B, H, 2)
-        return o[..., 0], o[..., 1]
+        pos = (
+            (
+                torch.arange(
+                    1,
+                    self.H + 1,
+                    dtype=torch.float32,
+                )
+                / self.H
+            )
+            .view(1, -1, 1)
+            .expand(B, -1, -1)
+        )
+        e = self.emb(
+            b["ruta"]
+        )
+        fut = torch.cat(
+            [
+                b["fut_cal"],
+                b["lag"],
+            ],
+            dim=2,
+        )
+        z = torch.cat(
+            [
+                est[:, None, :].expand(
+                    -1, self.H, -1
+                ),
+                pos,
+                fut,
+                e[:, None, :].expand(
+                    -1, self.H, -1
+                ),
+            ],
+            dim=2,
+        )
+        o = self.salida(
+            self.dec(z)
+        )                                           # (B, H, 2)
+        return (
+            o[..., 0],
+            o[..., 1],
+        )
 
 
-def construir_red(modelo, cfg, tr_tensores, n_rutas):
-    H = int(cfg["muestras"]["horizonte"])
+def construir_red(
+    modelo,
+    cfg,
+    tr_tensores,
+    n_rutas,
+):
+    H = int(
+        cfg["muestras"]["horizonte"]
+    )
     if modelo == "mlp":
-        return MLP(tr_tensores["x"].shape[1] + 2 * H, n_rutas, H, cfg["mlp"])
+        return MLP(
+            tr_tensores["x"].shape[1]
+            + 2 * H,
+            n_rutas,
+            H,
+            cfg["mlp"],
+        )
     if modelo == "rnn":
-        return RNN(tr_tensores["seq"].shape[2], tr_tensores["fut_cal"].shape[2] + 2, n_rutas, H, cfg["rnn"])
-    raise ValueError(modelo)
+        return RNN(
+            tr_tensores["seq"].shape[2],
+            tr_tensores["fut_cal"].shape[2]
+            + 2,
+            n_rutas,
+            H,
+            cfg["rnn"],
+        )
+    raise ValueError(
+        modelo
+    )
 
 
-def salidas_escaladas(a, b):
+def salidas_escaladas(
+    a,
+    b,
+):
     """μ̃ = softplus(a) y q̃ = μ̃ + softplus(b) en unidades de s_r (μ = s_r·μ̃; garantiza q ≥ μ)."""
-    mu = F.softplus(a)
-    return mu, mu + F.softplus(b)
+    mu = F.softplus(
+        a
+    )
+    return (
+        mu,
+        mu + F.softplus(b),
+    )
 
 
-def perdida(mu, q, y, mask, cp):
+def perdida(
+    mu,
+    q,
+    y,
+    mask,
+    cp,
+):
     """Pérdida total sobre objetivos válidos (todo en unidades de s_r).
 
     puntual = poisson: media de (μ - y·log μ)/s_r  (en unidades de s_r: μ̃ - ỹ·log μ̃; el término constante -ỹ·log s_r se omite)
     puntual = mse:     media de (μ̃ - ỹ)²
     + λ · pinball_τ(ỹ, q̃).
     """
-    w = mask.float()
-    nv = w.sum().clamp_min(1.0)
+    w = (
+        mask.float()
+    )
+    nv = (
+        w.sum()
+        .clamp_min(1.0)
+    )
     if cp["puntual"] == "poisson":
-        lp = mu - y * torch.log(mu + float(cp["epsilon_log"]))
+        lp = (
+            mu
+            - y
+            * torch.log(
+                mu
+                + float(
+                    cp["epsilon_log"]
+                )
+            )
+        )
     elif cp["puntual"] == "mse":
-        lp = (mu - y) ** 2
+        lp = (
+            mu - y
+        ) ** 2
     else:
-        raise ValueError(f"perdida.puntual desconocida: {cp['puntual']}")
-    tau = float(cp["cuantil"])
-    e = y - q
-    pin = torch.maximum(tau * e, (tau - 1.0) * e)
-    return ((lp + float(cp["lambda_cuantil"]) * pin) * w).sum() / nv
+        raise ValueError(
+            f"perdida.puntual desconocida: {cp['puntual']}"
+        )
+    tau = float(
+        cp["cuantil"]
+    )
+    e = (
+        y - q
+    )
+    pin = torch.maximum(
+        tau * e,
+        (tau - 1.0) * e,
+    )
+    return (
+        (
+            lp
+            + float(
+                cp["lambda_cuantil"]
+            )
+            * pin
+        )
+        * w
+    ).sum() / nv
 
 
-def _lote(t, idx):
-    return {k: v[idx] for k, v in t.items()}
+def _lote(
+    t,
+    idx,
+):
+    return {
+        k: v[idx]
+        for k, v in t.items()
+    }
 
 
 @torch.no_grad()
-def _perdida_conjunto(red, t, cp, tam=1024):
+def _perdida_conjunto(
+    red,
+    t,
+    cp,
+    tam=1024,
+):
     red.eval()
-    tot, nv = 0.0, 0.0
-    for i in range(0, len(t["ruta"]), tam):
-        b = _lote(t, slice(i, i + tam))
-        mu, q = salidas_escaladas(*red(b))
-        n = float(b["mask"].sum())
-        tot += perdida(mu, q, b["y"], b["mask"], cp).item() * n
+    tot, nv = (
+        0.0,
+        0.0,
+    )
+    for i in range(
+        0,
+        len(t["ruta"]),
+        tam,
+    ):
+        b = _lote(
+            t,
+            slice(i, i + tam),
+        )
+        mu, q = salidas_escaladas(
+            *red(b)
+        )
+        n = float(
+            b["mask"].sum()
+        )
+        tot += (
+            perdida(
+                mu,
+                q,
+                b["y"],
+                b["mask"],
+                cp,
+            ).item()
+            * n
+        )
         nv += n
-    return tot / max(nv, 1.0)
+    return tot / max(
+        nv,
+        1.0,
+    )
 
 
-def entrenar_red(red, tr, va, cfg, semilla, prefijo=""):
+def entrenar_red(
+    red,
+    tr,
+    va,
+    cfg,
+    semilla,
+    prefijo="",
+):
     """Entrena con parada temprana por pérdida de validación y restaura los mejores pesos.
 
     `va` puede ser un subconjunto de la validación (cfg[modelo].paso_validacion_epoca) solo para la parada temprana.
@@ -310,66 +498,193 @@ def entrenar_red(red, tr, va, cfg, semilla, prefijo=""):
 
     Devuelve la historia {perdida_entrenamiento, perdida_validacion, epoca_elegida (1-based), epocas_ejecutadas}.
     """
-    ce, cp = cfg["entrenamiento"], cfg["perdida"]
-    Opt = {"adam": torch.optim.Adam, "adamw": torch.optim.AdamW}[ce["optimizador"]]
-    opt = Opt(red.parameters(), lr=float(ce["lr"]), weight_decay=float(ce["weight_decay"]))
-    g = torch.Generator().manual_seed(int(semilla))
-    n, bs = len(tr["ruta"]), int(ce["batch"])
-    p_ocultar = float(ce["prob_ocultar_rezago_anual"])
-    log_cada = int(ce.get("log_cada_epocas", 0))
-    hist = {"perdida_entrenamiento": [], "perdida_validacion": []}
-    mejor, mejor_ep, estado, sin_mejora = np.inf, 0, copy.deepcopy(red.state_dict()), 0
-    for ep in range(int(ce["epocas_max"])):
+    ce, cp = (
+        cfg["entrenamiento"],
+        cfg["perdida"],
+    )
+    Opt = {
+        "adam": torch.optim.Adam,
+        "adamw": torch.optim.AdamW,
+    }[ce["optimizador"]]
+    opt = Opt(
+        red.parameters(),
+        lr=float(ce["lr"]),
+        weight_decay=float(
+            ce["weight_decay"]
+        ),
+    )
+    g = (
+        torch.Generator()
+        .manual_seed(int(semilla))
+    )
+    n, bs = (
+        len(tr["ruta"]),
+        int(ce["batch"]),
+    )
+    p_ocultar = float(
+        ce["prob_ocultar_rezago_anual"]
+    )
+    log_cada = int(
+        ce.get("log_cada_epocas", 0)
+    )
+    hist = {
+        "perdida_entrenamiento": [],
+        "perdida_validacion": [],
+    }
+    mejor, mejor_ep, estado, sin_mejora = (
+        np.inf,
+        0,
+        copy.deepcopy(red.state_dict()),
+        0,
+    )
+    for ep in range(
+        int(ce["epocas_max"])
+    ):
         red.train()
-        perm = torch.randperm(n, generator=g)
-        tot, nv = 0.0, 0.0
-        for i in range(0, n, bs):
-            b = _lote(tr, perm[i:i + bs])
+        perm = torch.randperm(
+            n,
+            generator=g,
+        )
+        tot, nv = (
+            0.0,
+            0.0,
+        )
+        for i in range(
+            0,
+            n,
+            bs,
+        ):
+            b = _lote(
+                tr,
+                perm[i : i + bs],
+            )
             if p_ocultar > 0:
                 # Oculta al azar el rezago anual de cada muestra (valor 0 y bandera 0): evita que la bandera de
                 # disponibilidad sirva de pista del año (en 2025 nunca hay rezago, en entrenamiento casi siempre sí)
-                oculto = torch.rand(b["lag"].shape[0], generator=g) < p_ocultar
-                b["lag"] = b["lag"] * (~oculto).float()[:, None, None]
+                oculto = (
+                    torch.rand(
+                        b["lag"].shape[0],
+                        generator=g,
+                    )
+                    < p_ocultar
+                )
+                b["lag"] = (
+                    b["lag"]
+                    * (~oculto).float()[
+                        :, None, None
+                    ]
+                )
             if b["ruta"].shape[0] < 2:      # BatchNorm no admite lotes de una sola muestra
                 continue
-            mu, q = salidas_escaladas(*red(b))
-            loss = perdida(mu, q, b["y"], b["mask"], cp)
-            opt.zero_grad(set_to_none=True)
+            mu, q = salidas_escaladas(
+                *red(b)
+            )
+            loss = perdida(
+                mu,
+                q,
+                b["y"],
+                b["mask"],
+                cp,
+            )
+            opt.zero_grad(
+                set_to_none=True
+            )
             loss.backward()
             if ce["recorte_gradiente"] is not None:
-                nn.utils.clip_grad_norm_(red.parameters(), float(ce["recorte_gradiente"]))
+                nn.utils.clip_grad_norm_(
+                    red.parameters(),
+                    float(
+                        ce["recorte_gradiente"]
+                    ),
+                )
             opt.step()
-            k = float(b["mask"].sum())
-            tot += loss.item() * k
+            k = float(
+                b["mask"].sum()
+            )
+            tot += (
+                loss.item() * k
+            )
             nv += k
-        hist["perdida_entrenamiento"].append(tot / max(nv, 1.0))
-        pv = _perdida_conjunto(red, va, cp)
-        hist["perdida_validacion"].append(pv)
+        hist[
+            "perdida_entrenamiento"
+        ].append(
+            tot / max(nv, 1.0)
+        )
+        pv = _perdida_conjunto(
+            red,
+            va,
+            cp,
+        )
+        hist[
+            "perdida_validacion"
+        ].append(
+            pv
+        )
         if log_cada > 0 and (ep + 1) % log_cada == 0:
-            print(f"    [{prefijo}] época {ep + 1}: entrenamiento {hist['perdida_entrenamiento'][-1]:.4f}, "
-                  f"validación {pv:.4f} (mejor {min(mejor, pv):.4f})", flush=True)
+            print(
+                f"    [{prefijo}] época {ep + 1}: entrenamiento {hist['perdida_entrenamiento'][-1]:.4f}, "
+                f"validación {pv:.4f} (mejor {min(mejor, pv):.4f})",
+                flush=True,
+            )
         if pv < mejor - float(ce["mejora_minima"]):
-            mejor, mejor_ep, sin_mejora = pv, ep + 1, 0
-            estado = copy.deepcopy(red.state_dict())
+            mejor, mejor_ep, sin_mejora = (
+                pv,
+                ep + 1,
+                0,
+            )
+            estado = copy.deepcopy(
+                red.state_dict()
+            )
         else:
             sin_mejora += 1
             if sin_mejora >= int(ce["paciencia"]):
                 break
-    red.load_state_dict(estado)
-    hist["epoca_elegida"] = mejor_ep
-    hist["epocas_ejecutadas"] = len(hist["perdida_validacion"])
+    red.load_state_dict(
+        estado
+    )
+    hist["epoca_elegida"] = (
+        mejor_ep
+    )
+    hist["epocas_ejecutadas"] = len(
+        hist["perdida_validacion"]
+    )
     return hist
 
 
 @torch.no_grad()
-def predecir_red(red, t, tam=1024):
+def predecir_red(
+    red,
+    t,
+    tam=1024,
+):
     """(μ, q90) en unidades originales, shape (n, H)."""
     red.eval()
-    mus, qs = [], []
-    for i in range(0, len(t["ruta"]), tam):
-        b = _lote(t, slice(i, i + tam))
-        mu, q = salidas_escaladas(*red(b))
-        s = b["s"][:, None]
-        mus.append((mu * s).numpy())
-        qs.append((q * s).numpy())
-    return np.concatenate(mus), np.concatenate(qs)
+    mus, qs = (
+        [],
+        [],
+    )
+    for i in range(
+        0,
+        len(t["ruta"]),
+        tam,
+    ):
+        b = _lote(
+            t,
+            slice(i, i + tam),
+        )
+        mu, q = salidas_escaladas(
+            *red(b)
+        )
+        s = b["s"][
+            :, None
+        ]
+        mus.append(
+            (mu * s).numpy()
+        )
+        qs.append(
+            (q * s).numpy()
+        )
+    return (
+        np.concatenate(mus),
+        np.concatenate(qs),
+    )
