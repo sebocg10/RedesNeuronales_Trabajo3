@@ -30,6 +30,7 @@ import comun
 @dataclass
 class Datos:
     """Series diarias de todas las rutas alineadas con el calendario (eje de tiempo = `fechas`)."""
+
     rutas: list
     fechas: pd.DatetimeIndex            # calendario completo (incluye días posteriores al último dato)
     y_obs: np.ndarray                   # (R, T) pasajeros observados, NaN donde no hay dato
@@ -51,6 +52,7 @@ class Datos:
 @dataclass
 class Muestras:
     """Conjunto de muestras (una por ruta y origen) de una partición."""
+
     hist: np.ndarray        # (n, L, 2): y/s imputado y bandera de imputado
     hist_cal: np.ndarray    # (n, L, C)
     fut_cal: np.ndarray     # (n, H, C)
@@ -62,95 +64,261 @@ class Muestras:
     origen: np.ndarray      # (n,) índice del día de origen t
 
     def __len__(self):
-        return len(self.ruta)
+        return len(
+            self.ruta
+        )
 
 
-def _imputar_serie(y, valido, s, max_hueco, paso):
+def _imputar_serie(
+    y,
+    valido,
+    s,
+    max_hueco,
+    paso,
+):
     """Devuelve (y_imp, dep, y_fb) de una ruta. Ver la docstring del módulo."""
     T = len(y)
     fb = np.empty(T)
     for d in range(T):
-        fb[d] = y[d] if valido[d] else (fb[d - paso] if d >= paso else s)
-    imp, dep = fb.copy(), np.arange(T)
+        fb[d] = (
+            y[d]
+            if valido[d]
+            else (
+                fb[d - paso]
+                if d >= paso
+                else s
+            )
+        )
+    imp, dep = (
+        fb.copy(),
+        np.arange(T),
+    )
     d = 0
     while d < T:
         if valido[d]:
             d += 1
             continue
         a = d
-        while d < T and not valido[d]:
+        while (
+            d < T
+            and not valido[d]
+        ):
             d += 1
         b = d - 1
-        if a > 0 and d < T and (b - a + 1) <= max_hueco:
-            imp[a:b + 1] = np.interp(np.arange(a, b + 1), [a - 1, d], [y[a - 1], y[d]])
-            dep[a:b + 1] = d
-    return imp, dep, fb
+        if (
+            a > 0
+            and d < T
+            and (b - a + 1) <= max_hueco
+        ):
+            imp[a : b + 1] = np.interp(
+                np.arange(a, b + 1),
+                [a - 1, d],
+                [y[a - 1], y[d]],
+            )
+            dep[a : b + 1] = d
+    return (
+        imp,
+        dep,
+        fb,
+    )
 
 
 def cargar_datos(cfg):
     """Lee series y calendario, define particiones y calcula escalas y series imputadas. `cfg` = modelos.yaml."""
     cd = cfg["datos"]
-    cfg_datos = comun.cargar_config(comun.RAIZ / cd["config_datos"])
-    proc = comun.dir_salida(cfg_datos, "dir_processed")
-    periodo = comun.leer_periodo(cfg_datos)
+    cfg_datos = comun.cargar_config(
+        comun.RAIZ
+        / cd["config_datos"]
+    )
+    proc = comun.dir_salida(
+        cfg_datos,
+        "dir_processed",
+    )
+    periodo = comun.leer_periodo(
+        cfg_datos
+    )
     mu = cfg["muestras"]
 
-    cal_df = pd.read_csv(proc / cd["archivo_calendario"], parse_dates=["fecha"]).set_index("fecha")
+    cal_df = pd.read_csv(
+        proc
+        / cd["archivo_calendario"],
+        parse_dates=["fecha"],
+    ).set_index("fecha")
     fechas = cal_df.index
-    cols = list(cd["columnas_calendario"])
-    cal = cal_df[cols].astype(np.float32).to_numpy()
+    cols = list(
+        cd["columnas_calendario"]
+    )
+    cal = (
+        cal_df[cols]
+        .astype(np.float32)
+        .to_numpy()
+    )
     T = len(fechas)
 
-    s = pd.read_csv(proc / cd["archivo_series"], parse_dates=["fecha"])
+    s = pd.read_csv(
+        proc / cd["archivo_series"],
+        parse_dates=["fecha"],
+    )
     rutas = list(periodo["rutas"])
     R = len(rutas)
-    y_obs = np.full((R, T), np.nan)
-    valido = np.zeros((R, T), bool)
-    enmascarado = np.zeros((R, T), bool)
-    flags = list(mu.get("enmascarar_anomalias") or [])
-    incompleto = np.zeros(T, bool)
+    y_obs = np.full(
+        (R, T),
+        np.nan,
+    )
+    valido = np.zeros(
+        (R, T),
+        bool,
+    )
+    enmascarado = np.zeros(
+        (R, T),
+        bool,
+    )
+    flags = list(
+        mu.get("enmascarar_anomalias")
+        or []
+    )
+    incompleto = np.zeros(
+        T,
+        bool,
+    )
     ultimo = 0
     for i, r in enumerate(rutas):
-        g = s[s["ruta_id"] == r].set_index("fecha").reindex(fechas)
-        ok = g["pasajeros"].notna() & ~g["dia_sin_registro"].fillna(True).astype(bool) \
-            & ~g["periodo_incompleto"].fillna(True).astype(bool)
-        anom = np.zeros(T, bool)
+        g = (
+            s[s["ruta_id"] == r]
+            .set_index("fecha")
+            .reindex(fechas)
+        )
+        ok = (
+            g["pasajeros"].notna()
+            & ~g["dia_sin_registro"]
+            .fillna(True)
+            .astype(bool)
+            & ~g["periodo_incompleto"]
+            .fillna(True)
+            .astype(bool)
+        )
+        anom = np.zeros(
+            T,
+            bool,
+        )
         for fl in flags:
-            anom |= g[fl].fillna(False).astype(bool).to_numpy()
-        enmascarado[i] = ok.to_numpy() & anom
+            anom |= (
+                g[fl]
+                .fillna(False)
+                .astype(bool)
+                .to_numpy()
+            )
+        enmascarado[i] = (
+            ok.to_numpy() & anom
+        )
         ok = ok & ~anom
         valido[i] = ok.to_numpy()
-        y_obs[i] = np.where(ok, g["pasajeros"], np.nan)
-        incompleto |= g["periodo_incompleto"].fillna(False).astype(bool).to_numpy()
-        ultimo = max(ultimo, int(g["pasajeros"].notna().to_numpy().nonzero()[0].max()) + 1)
+        y_obs[i] = np.where(
+            ok,
+            g["pasajeros"],
+            np.nan,
+        )
+        incompleto |= (
+            g["periodo_incompleto"]
+            .fillna(False)
+            .astype(bool)
+            .to_numpy()
+        )
+        ultimo = max(
+            ultimo,
+            int(
+                g["pasajeros"]
+                .notna()
+                .to_numpy()
+                .nonzero()[0]
+                .max()
+            )
+            + 1,
+        )
 
     parts = {}
-    for nombre, a, b in comun.particiones_resueltas(cfg_datos, periodo["fecha_fin"]):
-        if nombre in ("pronostico_app",):
+    for nombre, a, b in comun.particiones_resueltas(
+        cfg_datos,
+        periodo["fecha_fin"],
+    ):
+        if nombre in (
+            "pronostico_app",
+        ):
             continue
-        parts[nombre] = (int(fechas.get_loc(a)), int(fechas.get_loc(b)))
+        parts[nombre] = (
+            int(fechas.get_loc(a)),
+            int(fechas.get_loc(b)),
+        )
     i0, i1 = parts["entrenamiento"]
 
-    escala = np.array([y_obs[i, i0:i1 + 1][valido[i, i0:i1 + 1]].mean() for i in range(R)])
+    escala = np.array(
+        [
+            y_obs[i, i0 : i1 + 1][
+                valido[i, i0 : i1 + 1]
+            ].mean()
+            for i in range(R)
+        ]
+    )
     pe = int(mu["paso_estacional"])
     escala_mase = np.zeros(R)
     for i in range(R):
         v = valido[i]
-        idx = np.arange(max(i0, i0 + pe), i1 + 1)
+        idx = np.arange(
+            max(i0, i0 + pe),
+            i1 + 1,
+        )
         ok = v[idx] & v[idx - pe]
-        escala_mase[i] = np.abs(y_obs[i, idx[ok]] - y_obs[i, idx[ok] - pe]).mean()
+        escala_mase[i] = np.abs(
+            y_obs[i, idx[ok]]
+            - y_obs[i, idx[ok] - pe]
+        ).mean()
 
     y_imp = np.zeros((R, T))
-    dep = np.zeros((R, T), int)
+    dep = np.zeros(
+        (R, T),
+        int,
+    )
     y_fb = np.zeros((R, T))
     for i in range(R):
-        y_imp[i], dep[i], y_fb[i] = _imputar_serie(y_obs[i], valido[i], escala[i], int(mu["max_hueco_interpolacion"]), pe)
-    return Datos(rutas=rutas, fechas=fechas, y_obs=y_obs, valido=valido, enmascarado=enmascarado, y_imp=y_imp, dep=dep, y_fb=y_fb,
-                 incompleto=incompleto, cal=cal, columnas_calendario=cols, escala=escala, escala_mase=escala_mase,
-                 particiones=parts, n_dias_dato=ultimo, cfg=cfg)
+        (
+            y_imp[i],
+            dep[i],
+            y_fb[i],
+        ) = _imputar_serie(
+            y_obs[i],
+            valido[i],
+            escala[i],
+            int(
+                mu[
+                    "max_hueco_interpolacion"
+                ]
+            ),
+            pe,
+        )
+    return Datos(
+        rutas=rutas,
+        fechas=fechas,
+        y_obs=y_obs,
+        valido=valido,
+        enmascarado=enmascarado,
+        y_imp=y_imp,
+        dep=dep,
+        y_fb=y_fb,
+        incompleto=incompleto,
+        cal=cal,
+        columnas_calendario=cols,
+        escala=escala,
+        escala_mase=escala_mase,
+        particiones=parts,
+        n_dias_dato=ultimo,
+        cfg=cfg,
+    )
 
 
-def origenes_particion(datos, nombre):
+def origenes_particion(
+    datos,
+    nombre,
+):
     """Índices de los orígenes t de una partición.
 
     Entrenamiento: todos los días con historia completa y los H objetivos dentro de la partición.
@@ -159,103 +327,305 @@ def origenes_particion(datos, nombre):
     Con `particiones_omitir_ventana_incompleta` se saltan los orígenes cuya ventana de historia toca un mes incompleto.
     """
     mu = datos.cfg["muestras"]
-    L, H, paso = int(mu["ventana_dias"]), int(mu["horizonte"]), int(mu["paso_origen"])
+    L, H, paso = (
+        int(mu["ventana_dias"]),
+        int(mu["horizonte"]),
+        int(mu["paso_origen"]),
+    )
     a, b = datos.particiones[nombre]
     if nombre == "entrenamiento":
-        t = np.arange(a + L - 1, b - H + 1)
+        t = np.arange(
+            a + L - 1,
+            b - H + 1,
+        )
     else:
-        t = np.arange(a - 1, b - H + 1, paso)
-    if nombre in mu["particiones_omitir_ventana_incompleta"]:
+        t = np.arange(
+            a - 1,
+            b - H + 1,
+            paso,
+        )
+    if (
+        nombre
+        in mu[
+            "particiones_omitir_ventana_incompleta"
+        ]
+    ):
         # Ventana de chequeo fija (>= cualquier L de la búsqueda) para que todos los modelos usen los mismos orígenes
-        Lc = max(L, int(mu["ventana_chequeo_incompleto"]))
-        toca = np.array([datos.incompleto[max(0, ti - Lc + 1):ti + 1].any() for ti in t], bool)
+        Lc = max(
+            L,
+            int(
+                mu[
+                    "ventana_chequeo_incompleto"
+                ]
+            ),
+        )
+        toca = np.array(
+            [
+                datos.incompleto[
+                    max(
+                        0, ti - Lc + 1
+                    ) : ti + 1
+                ].any()
+                for ti in t
+            ],
+            bool,
+        )
         t = t[~toca]
     return t
 
 
-def construir_muestras(datos, origenes, particion=None):
+def construir_muestras(
+    datos,
+    origenes,
+    particion=None,
+):
     """Muestras de todas las rutas para los orígenes dados (ordenadas por origen y luego por ruta).
 
     Si se indica `particion`, verifica que todos los objetivos caen dentro de ella. Se descartan las muestras sin ningún
     objetivo válido.
     """
     mu = datos.cfg["muestras"]
-    L, H, lag_d = int(mu["ventana_dias"]), int(mu["horizonte"]), int(mu["rezago_anual_dias"])
+    L, H, lag_d = (
+        int(mu["ventana_dias"]),
+        int(mu["horizonte"]),
+        int(mu["rezago_anual_dias"]),
+    )
     R = len(datos.rutas)
-    origenes = np.asarray(origenes, int)
+    origenes = np.asarray(
+        origenes,
+        int,
+    )
     t = np.repeat(origenes, R)
-    r = np.tile(np.arange(R), len(origenes))
+    r = np.tile(
+        np.arange(R),
+        len(origenes),
+    )
     n = len(t)
 
-    iw = t[:, None] + np.arange(-L + 1, 1)[None, :]            # días de la ventana de historia
-    io = t[:, None] + np.arange(1, H + 1)[None, :]             # días objetivo
-    il = io - lag_d                                            # días del rezago anual
+    iw = (
+        t[:, None]
+        + np.arange(-L + 1, 1)[
+            None, :
+        ]
+    )            # días de la ventana de historia
+    io = (
+        t[:, None]
+        + np.arange(1, H + 1)[None, :]
+    )             # días objetivo
+    il = (
+        io - lag_d
+    )                                            # días del rezago anual
     # --- Verificaciones de fuga de información (regla del enunciado) ---
-    assert iw.min() >= 0, "la ventana de historia empieza antes del primer día con dato"
-    assert (iw <= t[:, None]).all(), "FUGA: una entrada de historia tiene fecha > t"
-    assert (il <= t[:, None]).all(), "FUGA: el rezago anual tiene fecha > t"
-    assert io.max() < len(datos.fechas), "el calendario no cubre los días objetivo"
+    assert (
+        iw.min() >= 0
+    ), "la ventana de historia empieza antes del primer día con dato"
+    assert (
+        iw <= t[:, None]
+    ).all(), "FUGA: una entrada de historia tiene fecha > t"
+    assert (
+        il <= t[:, None]
+    ).all(), "FUGA: el rezago anual tiene fecha > t"
+    assert io.max() < len(
+        datos.fechas
+    ), "el calendario no cubre los días objetivo"
     if particion is not None:
-        a, b = datos.particiones[particion]
-        assert (io.min() >= a) and (io.max() <= b), f"FUGA: un objetivo cae fuera de la partición '{particion}'"
+        a, b = datos.particiones[
+            particion
+        ]
+        assert (
+            (io.min() >= a)
+            and (io.max() <= b)
+        ), f"FUGA: un objetivo cae fuera de la partición '{particion}'"
 
     dep = datos.dep[r[:, None], iw]
-    usar_fb = dep > t[:, None]                                  # imputación que miraría el futuro -> se usa la causal
-    dep_usado = np.where(usar_fb, iw, dep)
-    assert (dep_usado <= t[:, None]).all(), "FUGA: imputación con información posterior a t"
-    yh = np.where(usar_fb, datos.y_fb[r[:, None], iw], datos.y_imp[r[:, None], iw])
-    imputado = ~datos.valido[r[:, None], iw]
+    usar_fb = (
+        dep > t[:, None]
+    )                                  # imputación que miraría el futuro -> se usa la causal
+    dep_usado = np.where(
+        usar_fb,
+        iw,
+        dep,
+    )
+    assert (
+        dep_usado <= t[:, None]
+    ).all(), "FUGA: imputación con información posterior a t"
+    yh = np.where(
+        usar_fb,
+        datos.y_fb[r[:, None], iw],
+        datos.y_imp[r[:, None], iw],
+    )
+    imputado = ~datos.valido[
+        r[:, None], iw
+    ]
     s = datos.escala[r]
-    hist = np.stack([yh / s[:, None], imputado.astype(float)], axis=-1).astype(np.float32)
+    hist = np.stack(
+        [
+            yh / s[:, None],
+            imputado.astype(float),
+        ],
+        axis=-1,
+    ).astype(np.float32)
 
     il_c = np.clip(il, 0, None)
-    disp = (il >= 0) & datos.valido[r[:, None], il_c]
-    lagv = np.where(disp, np.nan_to_num(datos.y_obs[r[:, None], il_c]) / s[:, None], 0.0)
-    lag = np.stack([lagv, disp.astype(float)], axis=-1).astype(np.float32)
+    disp = (
+        il >= 0
+    ) & datos.valido[r[:, None], il_c]
+    lagv = np.where(
+        disp,
+        np.nan_to_num(
+            datos.y_obs[
+                r[:, None], il_c
+            ]
+        )
+        / s[:, None],
+        0.0,
+    )
+    lag = np.stack(
+        [
+            lagv,
+            disp.astype(float),
+        ],
+        axis=-1,
+    ).astype(np.float32)
     if not mu["usar_rezago_anual"]:
-        lag[:] = 0.0                                            # sin rezago anual: valor 0 y bandera 0
+        lag[:] = (
+            0.0
+        )                                            # sin rezago anual: valor 0 y bandera 0
 
-    mask = datos.valido[r[:, None], np.minimum(io, datos.valido.shape[1] - 1)]
-    y = np.where(mask, np.nan_to_num(datos.y_obs[r[:, None], np.minimum(io, datos.valido.shape[1] - 1)]), 0.0)
+    mask = datos.valido[
+        r[:, None],
+        np.minimum(
+            io,
+            datos.valido.shape[1] - 1,
+        ),
+    ]
+    y = np.where(
+        mask,
+        np.nan_to_num(
+            datos.y_obs[
+                r[:, None],
+                np.minimum(
+                    io,
+                    datos.valido.shape[1]
+                    - 1,
+                ),
+            ]
+        ),
+        0.0,
+    )
     keep = mask.any(axis=1)
     sel = np.nonzero(keep)[0]
-    return Muestras(hist=hist[sel], hist_cal=datos.cal[iw[sel]], fut_cal=datos.cal[io[sel]], lag=lag[sel],
-                    ruta=r[sel], y=y[sel].astype(np.float32), mask=mask[sel], escala=s[sel].astype(np.float32),
-                    origen=t[sel])
+    return Muestras(
+        hist=hist[sel],
+        hist_cal=datos.cal[iw[sel]],
+        fut_cal=datos.cal[io[sel]],
+        lag=lag[sel],
+        ruta=r[sel],
+        y=y[sel].astype(np.float32),
+        mask=mask[sel],
+        escala=s[sel].astype(np.float32),
+        origen=t[sel],
+    )
 
 
-def todas_las_muestras(datos, particiones=("entrenamiento", "validacion", "prueba", "prueba_fuera_de_tiempo")):
+def todas_las_muestras(
+    datos,
+    particiones=(
+        "entrenamiento",
+        "validacion",
+        "prueba",
+        "prueba_fuera_de_tiempo",
+    ),
+):
     """Dict {partición: Muestras} (por defecto entrenamiento, validación, prueba y prueba fuera de tiempo)."""
-    return {p: construir_muestras(datos, origenes_particion(datos, p), p) for p in particiones}
+    return {
+        p: construir_muestras(
+            datos,
+            origenes_particion(
+                datos, p
+            ),
+            p,
+        )
+        for p in particiones
+    }
 
 
-def aplanar(m, n_rutas=None, incluir_lag=True):
+def aplanar(
+    m,
+    n_rutas=None,
+    incluir_lag=True,
+):
     """Matriz (n, D) con las entradas aplanadas. Con `n_rutas` agrega la ruta en one-hot (modelo lineal);
     sin él, la ruta se pasa aparte (embedding del MLP). Con incluir_lag=False el rezago anual se pasa aparte (el MLP lo
     necesita separado para poder ocultarlo al azar durante el entrenamiento)."""
     n = len(m)
-    partes = [m.hist[:, :, 0], m.hist[:, :, 1], m.hist_cal.reshape(n, -1), m.fut_cal.reshape(n, -1)]
+    partes = [
+        m.hist[:, :, 0],
+        m.hist[:, :, 1],
+        m.hist_cal.reshape(n, -1),
+        m.fut_cal.reshape(n, -1),
+    ]
     if incluir_lag:
-        partes += [m.lag[:, :, 0], m.lag[:, :, 1]]
+        partes += [
+            m.lag[:, :, 0],
+            m.lag[:, :, 1],
+        ]
     if n_rutas is not None:
-        oh = np.zeros((n, n_rutas), np.float32)
+        oh = np.zeros(
+            (n, n_rutas),
+            np.float32,
+        )
         oh[np.arange(n), m.ruta] = 1.0
         partes.append(oh)
-    return np.concatenate(partes, axis=1).astype(np.float32)
+    return np.concatenate(
+        partes,
+        axis=1,
+    ).astype(np.float32)
 
 
-def serie_causal(datos, ruta, t, n):
+def serie_causal(
+    datos,
+    ruta,
+    t,
+    n,
+):
     """Últimos n días de la serie imputada de una ruta hasta t (inclusive), usando solo información ≤ t."""
-    idx = np.arange(t - n + 1, t + 1)
+    idx = np.arange(
+        t - n + 1,
+        t + 1,
+    )
     dep = datos.dep[ruta, idx]
-    return np.where(dep > t, datos.y_fb[ruta, idx], datos.y_imp[ruta, idx])
+    return np.where(
+        dep > t,
+        datos.y_fb[ruta, idx],
+        datos.y_imp[ruta, idx],
+    )
 
 
 def resumen_enmascarados(datos):
     """DataFrame (ruta, particion, dias_validos, dias_enmascarados): días-objetivo excluidos por anomalía en cada partición."""
     filas = []
-    for nombre, (a, b) in datos.particiones.items():
-        for i, r in enumerate(datos.rutas):
-            filas.append({"ruta": r, "particion": nombre, "dias_validos": int(datos.valido[i, a:b + 1].sum()),
-                          "dias_enmascarados": int(datos.enmascarado[i, a:b + 1].sum())})
+    for nombre, (
+        a,
+        b,
+    ) in datos.particiones.items():
+        for i, r in enumerate(
+            datos.rutas
+        ):
+            filas.append(
+                {
+                    "ruta": r,
+                    "particion": nombre,
+                    "dias_validos": int(
+                        datos.valido[
+                            i, a : b + 1
+                        ].sum()
+                    ),
+                    "dias_enmascarados": int(
+                        datos.enmascarado[
+                            i, a : b + 1
+                        ].sum()
+                    ),
+                }
+            )
     return pd.DataFrame(filas)
